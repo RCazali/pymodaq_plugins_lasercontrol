@@ -211,6 +211,8 @@ class LaserControlApp(QtCore.QObject):
                                   float(config_get(config, 'shaker', 'amplitude_v', default=0.1)),
                                   extra_folders=[self.paths.data])
         self.shake_done.connect(self._on_shake_done)
+        if bool(config_get(config, 'shaker', 'enabled', default=True)) and                 bool(config_get(config, 'shaker', 'connect_at_start', default=True)):
+            self.shaker.connect_async()
         self.tabs: Dict[str, QtWidgets.QWidget] = {}
         self.jog = None                     # jog window (Keyboard Jog), see build()
         self.status_bar = None

@@ -36,8 +36,15 @@ def data_to_float(data) -> Optional[float]:
 
 def _plugin_of(mod):
     """Best-effort read-only access to the plugin instance living in the hardware thread
-    (capability detection only: does it implement ``jog``?). 5.1: hardware.hardware, 5.2: .plugin"""
-    hw = getattr(getattr(mod, '_hardware_thread', None), 'hardware', None)
+    (capability detection only: does it implement ``jog``?). 5.1: _hardware_thread.hardware.hardware; 5.3: the worker
+    registered by title in controller_and_thread.thread, .plugin"""
+    hw = None
+    thread = getattr(getattr(mod, 'controller_and_thread', None), 'thread', None)
+    hardwares = getattr(thread, '__dict__', {}).get('_hardwares') if thread is not None else None
+    if isinstance(hardwares, dict):
+        hw = hardwares.get(str(getattr(mod, 'title', '')))
+    if hw is None:
+        hw = getattr(getattr(mod, '_hardware_thread', None), 'hardware', None)
     return getattr(hw, 'plugin', None) or getattr(hw, 'hardware', None)
 
 
@@ -118,6 +125,9 @@ class DAQMovePort(ActuatorPort):
 
     def jog(self, direction: int, speed: float):
         self.mod.command_hardware.emit(ThreadCommand('jog', [int(direction), float(speed)]))
+
+    def jog_alive(self):
+        self.mod.command_hardware.emit(ThreadCommand('jog_alive', []))
 
     def set_setting(self, path, value) -> bool:
         group = getattr(self.mod, '_hw_settings_name', 'move_settings')

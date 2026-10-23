@@ -78,6 +78,18 @@ class PiezoShaker:
             rp.tx_txt('OUTPUT1:STATE ON')
             rp.tx_txt('SOUR1:TRIG:IMM')
 
+    def connect_async(self):
+        """Open the connection in a thread, so that the first shake is not delayed by it (on Windows, resolving
+        ``rp-xxxxxx.local`` takes ~10 s). A failure is silent: the shake retries and reports it."""
+        def run():
+            try:
+                with self._lock:
+                    self._ensure_connected()
+            except Exception:
+                self._rp = None
+
+        threading.Thread(target=run, name='PiezoShakerConnect', daemon=True).start()
+
     def shake_async(self, on_done: Callable[[bool, str], None]):
         """Run the SCPI sequence in a thread; ``on_done(ok, message)`` is called from that thread."""
         if self.busy:

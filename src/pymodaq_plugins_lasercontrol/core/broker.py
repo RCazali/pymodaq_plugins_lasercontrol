@@ -34,6 +34,7 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = DedupLogger(module_logger(__file__))
 
 STOP_GRACE_S = 5.0     # a move_done arriving shortly after a stop is not an "external move"
+JOG_ALIVE_PERIOD_S = 0.5   # keep-alive of a native jog (the plugin stops it when they stop coming)
 
 
 @dataclass
@@ -47,6 +48,8 @@ class MotorState:
     mover: Optional[str] = None          # 'HUMAN:<source>' or automation id of the running move
     expect_done: bool = False
     jogging: bool = False                # continuous manual jog (native / limit modes)
+    jog_direction: int = 0               # native jog: +1 / -1 (0: limit mode), meaningful while jogging
+    jog_alive_at: float = -math.inf
     last_done_t: Optional[float] = None
     last_value_t: Optional[float] = None
     stop_grace_until: float = -math.inf
@@ -192,6 +195,11 @@ class HardwareBroker:
             st.position = float(value)
             st.last_value_t = self.clock.now()
             self._notify_position(module, st.position, False)
+            if st.jogging and st.jog_direction:
+                refusal = self._jog_limit_refusal(module, st.position, st.jog_direction)
+                if refusal:
+                    self._stop_module(module)
+                    self.events.publish(EventKind.SAFETY_INFO, 'BROKER', f'Jog stopped: {refusal}', Level.WARNING)
 
     def _on_done(self, module: str, value):
         st = self.motors.get(module)
@@ -317,16 +325,37 @@ class HardwareBroker:
             return False, msg
         if not port.supports_native_jog():
             return False, f"{module}: the plugin does not implement jog()"
-        self._preempt(module, source)
+        direction = (direction > 0) - (direction < 0)
         st = self.motors[module]
+        refusal = self._jog_limit_refusal(module, st.position, direction)
+        if refusal:
+            return False, refusal
+        self._preempt(module, source)
         st.busy, st.busy_since, st.mover, st.expect_done, st.jogging = \
             True, self.clock.now(), f'{HUMAN}:{source}', True, True
+        st.jog_direction, st.jog_alive_at = direction, self.clock.now()
         try:
             port.jog(int(direction), float(speed))
         except Exception as e:
             st.busy, st.expect_done, st.jogging = False, False, False
             return False, f'{module}: {e}'
         return True, ''
+
+    def _jog_limit_refusal(self, module: str, position: Optional[float], direction: int) -> Optional[str]:
+        """A native jog has no target: it is refused at, and stopped on reaching, the abs limit it heads to (the
+        plugin reports the position every ~100 ms: the overshoot is about speed x 0.1 s)"""
+        role = self.roles.role_for_module(module)
+        lim = self.safety.limits(role) if role else None
+        if lim is None or not self.safety.config.manual_abs_limits or not direction:
+            return None
+        bound, name = (lim.abs_max, 'abs_max') if direction > 0 else (lim.abs_min, 'abs_min')
+        if bound is None:
+            return None
+        if position is None:
+            return f"{role}: unknown position, cannot check the limits"
+        if (position - bound) * direction >= 0:
+            return f"{role}: {name} reached ({bound:.6g})"
+        return None
 
     def manual_jog_limit(self, ref: str, target: float, speed_path: List[str], speed: float,
                          source: str = 'jog') -> Tuple[bool, str]:
@@ -345,6 +374,7 @@ class HardwareBroker:
         st = self.motors[module]
         st.busy, st.busy_since, st.mover, st.expect_done, st.jogging = \
             True, self.clock.now(), f'{HUMAN}:{source}', True, True
+        st.jog_direction = 0
         st.commanded = float(target)
         try:
             port.move_abs(float(target))
@@ -399,6 +429,12 @@ class HardwareBroker:
     # ------------------------------------------------------------------ periodic checks
     def tick(self, now: float, timeout_s: float):
         for module, st in self.motors.items():
+            if st.jogging and st.jog_direction and now - st.jog_alive_at >= JOG_ALIVE_PERIOD_S:
+                st.jog_alive_at = now        # the GUI thread is alive: the plugin's dead man timer is re-armed
+                try:
+                    self.actuators[module].jog_alive()
+                except Exception as e:  # pragma: no cover
+                    logger.debug(f'{module}: keep-alive not sent: {e}')
             if st.busy and not st.jogging and not st.timed_out and st.busy_since is not None \
                     and not _is_human(st.mover) and now - st.busy_since > timeout_s:
                 st.timed_out = True

@@ -64,6 +64,9 @@ class FakeActuator(ActuatorPort):
     def jog(self, direction: int, speed: float):
         self.log.append(('jog', self.name, direction, speed))
 
+    def jog_alive(self):
+        self.log.append(('jog_alive', self.name))
+
     def set_setting(self, path, value) -> bool:
         self.log.append(('set_setting', self.name, tuple(path), value))
         return True

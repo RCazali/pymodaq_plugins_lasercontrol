@@ -40,6 +40,9 @@ class ActuatorPort:
     def jog(self, direction: int, speed: float) -> None:
         raise NotImplementedError  # noqa: PMQ202 interface, implemented by the subclasses
 
+    def jog_alive(self) -> None:
+        """Keep-alive of a running native jog (sent by the broker every 0.5 s)"""
+
     def set_setting(self, path: List[str], value) -> bool:
         return False
 

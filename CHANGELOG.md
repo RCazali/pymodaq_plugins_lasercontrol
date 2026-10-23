@@ -4,7 +4,30 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: git 
 
 ## [Unreleased]
 
+### Added
+- **Native jog in the jog window**: continuous mode on a plugin implementing `jog` (`pymodaq_plugins_hhglab`) moves
+  at constant speed while the key is held (slow / fast speeds of the Keyboard Jog setup), through the broker;
+  step repetition otherwise. The Space bar still fires the shaker (Laser Control only).
+- **Keep-alive of native jogs** (jog window and Alignment tab): the broker sends `jog_alive` every 0.5 s while a
+  native jog runs, so the plugin's dead man timer (2 s) stops the motor if Laser Control freezes; before, only the
+  120 s maximum duration applied.
+- **Abs limits during a native jog**: refused at the `abs_min` / `abs_max` it heads to, stopped on reaching it (the
+  overshoot is about speed x 0.1 s, the position refresh of the plugin).
+
+### Changed
+- **Invert keys of the jog window = those of Keyboard Jog** (saved in the setup, one entry in the right-click
+  menu); the `invert` list of the preset is still read and written for older versions.
+
 ### Fixed
+- **The first shake of a session came ~10 s late** (Windows resolving `rp-xxxxxx.local`): the Red Pitaya connection
+  is opened in the background at start (`[shaker] connect_at_start`, on by default).
+- **A failed shake was only in the log**: shaker errors (e.g. `redpitaya_scpi.py not found`) are shown in the jog
+  window, as the stops at an abs limit.
+- **Import / export of a Keyboard Jog setup lost the jog speeds and the invert keys** (renaming modules <-> roles).
+- **Native jog never available with PyMoDAQ 5.3**: the plugin instance (to detect `jog`) is now found where 5.3
+  keeps it (`controller_and_thread.thread`, by title), as well as where 5.1 does.
+- **motor_check crashed on PyMoDAQ 5.3** (`RecursionError`): `DAQ_Move.current_value` recurses forever in
+  PyMoDAQ 5.3.4-5.3.8 when the value has no origin; the start value is read from `_current_value`.
 - **A camera result of computer B could be used twice, or before the move was over.** B publishes at a fixed rate
   (2 Hz) whatever the analysis rate of each camera, so one result is received several times, each time with a
   later reception time: a PID could integrate the same measurement twice, and a result taken *before* its last

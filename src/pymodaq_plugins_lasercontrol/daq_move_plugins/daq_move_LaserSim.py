@@ -74,6 +74,9 @@ class DAQ_Move_LaserSim(DAQ_Move_base):
         """Continuous move until stop_motion (native jog of the Alignment tab)."""
         self.controller.jog(self.axis_name, int(direction), float(velocity))
 
+    def jog_alive(self):
+        """Keep-alive of the broker: the simulator has no dead man timer"""
+
 
 if __name__ == '__main__':
     main(__file__)

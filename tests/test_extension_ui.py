@@ -405,6 +405,48 @@ def test_04d_space_bar_shakes_when_armed(ext, monkeypatch):
     monkeypatch.setattr(type(jog.panel), 'armed', property(lambda self: True))
     space[0].activated.emit()
     assert shakes == ['jog window (space)']
+    # a failed shake is shown in the jog window (not only in the log)
+    from pymodaq_plugins_lasercontrol.core.events import EventKind, Level
+    a.core.events.publish(EventKind.ERROR, 'SHAKER', 'Shake failed: redpitaya_scpi.py not found', Level.ERROR)
+    assert 'redpitaya_scpi' in jog.panel.message_label.text()
+    a.core.events.publish(EventKind.ERROR, 'BROKER', 'another error', Level.ERROR)
+    assert 'another error' not in jog.panel.message_label.text()
+
+
+def test_04e_jog_window_native_jog(ext):
+    """Continuous mode of the jog window on a plugin implementing jog(): constant speed through the broker while
+    the key is held, stopped on release; the Keyboard Jog invert keys apply (one Invert keys entry in the menu)"""
+    e, win, model, data = ext
+    a = e.app
+    jog = a.jog
+    name, module = 'Sim_OC_H', 'Sim OC_H'
+    assert jog.ports[name].supports_jog()
+    jog.set_actuator_setting(name, 'continuous', True)
+    jog.set_actuator_setting(name, 'slow', 2.0)
+    assert jog.controller.is_native(name)
+    assert wait(lambda: not a.core.broker.is_busy(module), 5)
+    pos0 = a.core.broker.position(module)
+    from pymodaq_plugins_keyboardjog.core.actions import MoveAction
+    action = MoveAction(name, +1)
+    jog.controller.press(action)
+    run(0.3)
+    assert a.core.broker.state(module).jogging and a.core.broker.state(module).jog_direction == 1
+    jog.controller.release(action)
+    assert wait(lambda: not a.core.broker.state(module).jogging, 5)
+    a.manual.read_positions([name])
+    assert wait(lambda: a.core.broker.position(module) > pos0, 5)
+    jog.set_inverted(name, True)
+    assert name in jog.inverted and jog.setup.is_inverted(name)
+    jog.controller.press(action)
+    run(0.3)
+    assert a.core.broker.state(module).jog_direction == -1
+    jog.controller.release(action)
+    assert wait(lambda: not a.core.broker.state(module).jogging, 5)
+    menu = QtWidgets.QMenu()
+    jog._add_actuator_actions(menu, name)
+    assert [x.text() for x in menu.actions()].count('Invert keys') == 1
+    jog.set_inverted(name, False)
+    jog.set_actuator_setting(name, 'continuous', False)
 
 
 def test_05_optimizer_one_pass(ext):

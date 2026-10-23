@@ -174,7 +174,9 @@ def check_motors(modules: Iterable, step: float = 1.0, only: Optional[Iterable[s
             r.status, r.reason = 'skipped', 'not initialised'
             log(r.line())
             continue
-        r.start = _as_float(getattr(module, 'current_value', math.nan))
+        # _current_value: DAQ_Move.current_value recurses forever in PyMoDAQ 5.3.4-5.3.8 when the value has no origin
+        r.start = _as_float(getattr(module, '_current_value', None) if hasattr(module, '_current_value')
+                            else getattr(module, 'current_value', math.nan))
         if not math.isfinite(r.start):
             got = []
             slot = (lambda v: got.append(_as_float(v)))

@@ -11,7 +11,11 @@ continuous mode, history, saved positions); Laser Control brings everything that
 * the configuration is saved in the Laser Control preset (``preset['jog']``); a setup made in the Keyboard Jog of
   the Dashboard can be imported (its modules matched to the roles), and this configuration exported as one;
 * the automation buttons ("Button in Alignment") and E-STOP / Re-arm are on top of the window;
-* per role, **Invert keys** (right-click menu) swaps the - / + keys, as the old Alignment axes did.
+* continuous mode: native jog (constant speed while the key is held) when the plugin implements ``jog``
+  (``pymodaq_plugins_hhglab``), through the broker, which keeps it alive and stops it at the abs limits; step
+  repetition otherwise;
+* **Invert keys** is the one of Keyboard Jog (saved in the setup); the ``invert`` list of older presets is read into it;
+* Space fires the piezo shaker (Laser Control only, not part of Keyboard Jog).
 
 A key pressed while an automation is moving the motor (a PID step in progress) stops the automation but sends
 nothing: the step in progress finishes, the next key press moves the motor (never two orders stacked on a motor).
@@ -45,16 +49,16 @@ logger = DedupLogger(module_logger(__file__))
 
 SOURCE = 'jog'
 WINDOW_TITLE = 'Laser Control - Jog'
-MESSAGE_KINDS = (EventKind.PREEMPTION, EventKind.MOVE_MANUAL, EventKind.ESTOP, EventKind.ESTOP_RESET)
+MESSAGE_KINDS = (EventKind.PREEMPTION, EventKind.MOVE_MANUAL, EventKind.ESTOP, EventKind.ESTOP_RESET, EventKind.SHAKE,
+                 EventKind.SAFETY_INFO, EventKind.ERROR)
 
 
 class LaserJogPort(ActuatorPort):
     """A role (or a PID setpoint) of Laser Control, moved through ManualControl (the broker)"""
 
-    def __init__(self, manual: 'ManualControl', role: str, inverted: bool = False):
+    def __init__(self, manual: 'ManualControl', role: str):
         self.manual = manual
         self.name = role
-        self.inverted = inverted
         self.on_value = None
         self.on_done = None
 
@@ -90,8 +94,6 @@ class LaserJogPort(ActuatorPort):
             # D5/S7: the key stops the automation; its step in progress finishes, nothing is stacked on it
             self.manual.core.human_preempt(self._module(), SOURCE)
             return False
-        if self.inverted:
-            delta = -delta
         return bool(self.manual.move_rel(self.name, float(delta), SOURCE))
 
     def move_abs(self, value: float) -> Optional[bool]:
@@ -105,6 +107,17 @@ class LaserJogPort(ActuatorPort):
 
     def stop(self):
         self.manual.stop(self.name, SOURCE)
+
+    def supports_jog(self) -> bool:
+        return not is_virtual(self.name) and self.is_initialized() and             self.broker.supports_native_jog(self._module())
+
+    def jog(self, direction: int, speed: float):
+        """Native jog through the broker (it sends the keep-alive messages); raises when nothing was started"""
+        if self._automation_move():
+            self.manual.core.human_preempt(self._module(), SOURCE)
+            raise RuntimeError('the automation moving it is stopped: press the key again')
+        if not self.manual.jog_native(self.name, int(direction), float(speed), SOURCE):
+            raise RuntimeError('refused, see the Laser Control messages')
 
     def request_value(self):
         self.manual.read_positions([self.name])
@@ -157,6 +170,10 @@ def rename_actuators(setup: JogSetup, mapping: Dict[str, str]) -> JogSetup:
                               for e in setup.extra_keys]}
     if hasattr(setup, 'actuator_names'):      # Keyboard Jog >= 0.3
         changes['actuator_names'] = {m(k): v for k, v in setup.actuator_names.items()}
+    if hasattr(setup, 'slow_speeds'):         # Keyboard Jog >= 0.3.3 (native jog, invert keys)
+        changes.update(inverted=[m(a) for a in setup.inverted],
+                       slow_speeds={m(k): v for k, v in setup.slow_speeds.items()},
+                       fast_speeds={m(k): v for k, v in setup.fast_speeds.items()})
     return JogSetup(**{**setup.__dict__, **changes})
 
 
@@ -184,7 +201,6 @@ class LaserJog(KeyboardJog):
     def __init__(self, app: 'LaserControlApp'):
         self.app = app
         self.manual = app.manual
-        self.inverted: set = set()
         self._configured: set = set()       # actuators the loaded configuration talks about
         self._applying = False
         self._disposed = False
@@ -241,10 +257,10 @@ class LaserJog(KeyboardJog):
         return [r for r in roles if is_virtual(r) or r in keep]
 
     def _sources_signature(self, sources: list):
-        return tuple((r, self.manual.module(r)) for r in sources) + (tuple(sorted(self.inverted)),)
+        return tuple((r, self.manual.module(r)) for r in sources)
 
     def _build_ports(self, sources: list) -> Dict[str, ActuatorPort]:
-        return {r: LaserJogPort(self.manual, r, r in self.inverted) for r in sources}
+        return {r: LaserJogPort(self.manual, r) for r in sources}
 
     def _check_actuators(self):
         if not self._closing:
@@ -392,32 +408,13 @@ class LaserJog(KeyboardJog):
         self.show_message('Shake')
         return True
 
-    # ---------------------------------------------------------------- invert keys (Laser Control only)
-    def _add_actuator_actions(self, menu: QtWidgets.QMenu, name: str, *args, **kwargs):
-        super()._add_actuator_actions(menu, name, *args, **kwargs)
-        if is_virtual(name):
-            return
-        action = menu.addAction('Invert keys', lambda: self.set_inverted(name, name not in self.inverted))
-        action.setCheckable(True)
-        action.setChecked(name in self.inverted)
-        action.setToolTip('Swap the - / + keys of this motor (as the old Alignment axes)')
+    # ---------------------------------------------------------------- invert keys (those of Keyboard Jog)
+    @property
+    def inverted(self) -> set:
+        return set(self.setup.inverted)
 
     def set_inverted(self, name: str, inverted: bool):
-        if inverted:
-            self.inverted.add(name)
-        else:
-            self.inverted.discard(name)
-        port = self.ports.get(name)
-        if isinstance(port, LaserJogPort):
-            port.inverted = inverted
-        self._sources_key = self._sources_signature(self._port_sources())
-        self.apply_settings()
-        self._set_dirty(True)
-
-    def _line_tooltip(self, group) -> str:
-        text = super()._line_tooltip(group)
-        inverted = [a for a in group.actuators if a in self.inverted]
-        return text + (f"\nkeys inverted: {', '.join(inverted)}" if inverted else '')
+        self.set_actuator_setting(name, 'invert', bool(inverted))
 
     # ---------------------------------------------------------------- broker -> ports
     def _on_manual_position(self, role: str, value: float, done: bool):
@@ -433,6 +430,8 @@ class LaserJog(KeyboardJog):
     def _on_event(self, ev):
         if self._disposed or self.panel is None:
             return
+        if ev.kind == EventKind.ERROR and ev.source != 'SHAKER':
+            return                           # the other errors are in the Laser Control window
         self.show_message(ev.message, warning=True, duration_ms=8000)
 
     # ---------------------------------------------------------------- Laser Control API
@@ -441,13 +440,13 @@ class LaserJog(KeyboardJog):
         message = ''
         if cfg.get('setup'):
             setup = setup_from_dict(cfg['setup'])
-            self.inverted = {str(r) for r in cfg.get('invert') or []}
+            inverted = [str(r) for r in cfg.get('invert') or []]          # Laser Control < 0.3.10
         else:
             setup, inverted = setup_from_alignment(preset.get('alignment'))
-            self.inverted = set(inverted)
             if setup.pair_numbers:
                 message = ('Jog: groups taken from the axes of the old Alignment tab, the other motors are hidden '
                            '(Settings > Actuators). Check them, then save the preset')
+        setup.inverted += [r for r in inverted if r not in setup.inverted]
         converted = not cfg.get('setup') and bool(setup.pair_numbers)
         self._configured = set(setup.used_actuators())
         names = self._port_sources()
@@ -466,8 +465,9 @@ class LaserJog(KeyboardJog):
             self.show_message(message, duration_ms=0)
 
     def write_to_preset(self, preset: dict):
-        preset['jog'] = {'setup': setup_to_dict(self._read_setup()),
-                         'invert': sorted(r for r in self.inverted if r in self.ports)}
+        setup = self._read_setup()
+        preset['jog'] = {'setup': setup_to_dict(setup),       # 'invert': also read by Laser Control < 0.3.10
+                         'invert': sorted(r for r in setup.inverted if r in self.ports)}
 
     def set_hardware(self):
         self.refresh_actuators()
