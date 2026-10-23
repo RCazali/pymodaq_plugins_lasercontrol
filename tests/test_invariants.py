@@ -46,7 +46,8 @@ def test_pid_moves_toward_setpoint(rig):
 
 
 # --------------------------------------------------------------------------- S1
-def test_S1_stale_data_freezes(rig):
+def test_S1_stale_data_freezes_without_auto_resume(rig):
+    rig.core.safety.config.auto_resume_stale = False
     pid = make_pid(rig)
     rig.frame(s=2.0)
     assert rig.core.start(pid.id)[0]
@@ -61,6 +62,46 @@ def test_S1_stale_data_freezes(rig):
     assert len(rig.moves()) == n
     ok, _ = rig.core.resume(pid.id)
     assert ok and pid.state == AutoState.ACTIVE
+
+
+def test_S1_stale_data_holds_then_resumes_by_itself(rig):
+    pid = make_pid(rig)
+    rig.frame(s=2.0)
+    assert rig.core.start(pid.id)[0]
+    rig.step(0.1, s=2.0)
+    n = len(rig.moves())
+    rig.run(2.0, frame=False)                  # computer B silent for 2 s (> max age 1 s)
+    assert pid.state == AutoState.HELD
+    assert len(rig.moves()) == n               # nothing moves while held
+    rig.run(1.0, s=3.0)                        # data come back: resumes by itself
+    assert pid.state == AutoState.ACTIVE
+    assert 'automatic resume' in pid.reason
+    assert len(rig.moves()) > n
+
+
+def test_S1_invalid_value_holds_then_resumes_by_itself(rig):
+    pid = make_pid(rig)
+    rig.frame(s=2.0)
+    assert rig.core.start(pid.id)[0]
+    rig.step(0.1, s=2.0)
+    rig.run(0.6, s=math.nan)                   # frames without a result on B (NaN), > one PID period
+    assert pid.state == AutoState.HELD
+    n = len(rig.moves())
+    rig.run(1.0, s=math.nan)
+    assert pid.state == AutoState.HELD and len(rig.moves()) == n
+    rig.step(0.1, s=2.0)                       # valid value again
+    assert pid.state == AutoState.ACTIVE
+
+
+def test_S1_other_holds_still_need_a_manual_resume(rig):
+    from pymodaq_plugins_lasercontrol.core.safety import Violation
+    pid = make_pid(rig)
+    rig.frame(s=2.0)
+    assert rig.core.start(pid.id)[0]
+    rig.step(0.1, s=2.0)
+    rig.core.hold(pid, Violation('envelope', 'envelope reached', 'M1'))
+    rig.run(2.0, s=2.0)                        # fresh data all along
+    assert pid.state == AutoState.HELD
 
 
 def test_S1_frozen_heartbeat_is_stale(rig):
@@ -292,6 +333,25 @@ def test_move_timeout_holds(rig):
     for _ in range(80):
         rig.step(0.1, s=2.0, finish=False)
     assert pid.state == AutoState.HELD and 'timeout' in pid.reason
+
+
+def test_move_timeout_releases_the_motor(rig):
+    """The DAQ_Move never sends move_done after its timeout: the motor must not stay 'busy' forever (every later
+    order, PID or jog, was refused until Laser Control was restarted)"""
+    pid = make_pid(rig, kp=1.0)
+    rig.frame(s=2.0)
+    assert rig.core.start(pid.id)[0]
+    for _ in range(80):
+        rig.step(0.1, s=2.0, finish=False)
+    assert pid.state == AutoState.HELD
+    assert not rig.core.broker.state('mod1').busy
+    rig.acts['mod1'].finish()                  # late move_done: ours, not an external move
+    assert pid.state == AutoState.HELD
+    n = len(rig.moves())
+    ok, msg = rig.core.resume(pid.id)
+    assert ok, msg
+    rig.step(0.6, s=2.0)
+    assert len(rig.moves()) > n
 
 
 # --------------------------------------------------------------------------- S11

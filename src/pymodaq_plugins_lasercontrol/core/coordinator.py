@@ -8,7 +8,9 @@ Policy implemented here (specification D4, D5, O3-A, O10-A, S1-S12):
   *before* the manual order is sent. A move ordered outside the extension (DAQ_Move UI) is
   detected afterwards and stops them too.
 * **S1 / S2** - before each tick: fresh data and intensity above the threshold, otherwise HELD.
-* **O10-A** - HELD automations only restart with :meth:`resume` (manual, after checks).
+* **O10-A** - HELD automations only restart with :meth:`resume` (manual, after checks), except a hold
+  on stale/invalid data, resumed by :meth:`tick` once the data are fresh again
+  (``SafetyConfig.auto_resume_stale``, on by default).
 * **S8** - an exception in an engine puts it in ERROR, once, without retry.
 * **S9** - nothing starts by itself: automations only start through :meth:`start`.
 * **S11** - :meth:`emergency_stop` stops every automation, then every motor, then latches ESTOP.
@@ -278,6 +280,7 @@ class LaserCore:
             a.on_hold(self, violation)
         except Exception as e:  # pragma: no cover
             logger.error(f'{a.id} on_hold failed: {e}')
+        a.hold_code = violation.code
         self._set_state(a, AutoState.HELD, violation.message, Level.ALARM, EventKind.SAFETY_HOLD)
 
     def pause(self, auto_id: str, reason: str = 'paused', by: Optional[str] = None) -> Tuple[bool, str]:
@@ -597,10 +600,25 @@ class LaserCore:
         return True
 
     # ================================================================== scheduler
+    def _auto_resume_stale(self):
+        """Automations HELD only because their data were stale/invalid (a frame dropped by B...) resume by
+        themselves as soon as all their signals are fresh again, through :meth:`resume` (same checks,
+        integral reset). Holds of any other kind keep waiting for the operator (O10-A)."""
+        if self.estop or not self.safety.config.auto_resume_stale:
+            return
+        for a in list(self.automations.values()):
+            if a.state != AutoState.HELD or getattr(a, 'hold_code', None) != 'stale':
+                continue
+            channels = [self.roles.channel_for(r) for r in a.signal_roles()]
+            if any(c is None for c in channels) or not self.signals.all_fresh(channels)[0]:
+                continue                                      # still stale: no 'resume refused' event spam
+            self.resume(a.id, 'automatic resume (data fresh again)')
+
     def tick(self, now: Optional[float] = None):
         now = self.clock.now() if now is None else now
         self.broker.tick(now, self.safety.config.move_timeout_s)
         guard_state = self.safety.intensity_state()
+        self._auto_resume_stale()
         for a in list(self.automations.values()):
             if a.state != AutoState.ACTIVE or now < a.next_due:
                 continue

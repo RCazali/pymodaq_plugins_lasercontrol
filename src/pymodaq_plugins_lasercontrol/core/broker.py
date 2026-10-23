@@ -209,7 +209,7 @@ class HardwareBroker:
         if value is not None and is_finite(value):
             st.position = float(value)
         st.last_done_t = now
-        was_expected = st.expect_done
+        was_expected = st.expect_done or st.timed_out        # a late move_done after a timeout is ours too
         mover = st.mover
         st.busy = False
         st.expect_done = False
@@ -438,8 +438,12 @@ class HardwareBroker:
             if st.busy and not st.jogging and not st.timed_out and st.busy_since is not None \
                     and not _is_human(st.mover) and now - st.busy_since > timeout_s:
                 st.timed_out = True
+                mover = st.mover
+                # the DAQ_Move never sends its move_done after a timeout: release the motor, else every later
+                # order (PID, jog, manual move) is refused as 'busy' until Laser Control is restarted
+                st.busy, st.busy_since, st.mover, st.expect_done = False, None, None, False
                 if self.core is not None:
-                    self.core.on_move_timeout(module, st.mover)
+                    self.core.on_move_timeout(module, mover)
 
     # ------------------------------------------------------------------ detectors
     def start_grab(self, names: Optional[Iterable[str]] = None):

@@ -31,6 +31,7 @@ class Automation:
         self.pause_kind: Optional[str] = None      # 'preempted' | 'confirm'
         self.paused_by: Optional[str] = None
         self.last_error: str = ''
+        self.hold_code: Optional[str] = None       # Violation.code of the last hold ('stale' resumes by itself)
         self.started_at: Optional[float] = None
 
     # ------------------------------------------------------------------ description

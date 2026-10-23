@@ -5,6 +5,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: git 
 ## [Unreleased]
 
 ### Added
+- **Automatic resume after stale data**: an automation held only because its data were stale or invalid (a frame
+  dropped by computer B, NaN result, LECO gap) resumes by itself, through the normal resume checks (integral
+  reset), as soon as all its signals are fresh again. Other holds (envelope, rate, intensity, timeout...) still need
+  a manual Resume. Safety setting `auto_resume_stale` (default on) restores the manual-only behaviour.
 - **Native jog in the jog window**: continuous mode on a plugin implementing `jog` (`pymodaq_plugins_hhglab`) moves
   at constant speed while the key is held (slow / fast speeds of the Keyboard Jog setup), through the broker;
   step repetition otherwise. The Space bar still fires the shaker (Laser Control only).
@@ -19,6 +23,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: git 
   menu); the `invert` list of the preset is still read and written for older versions.
 
 ### Fixed
+- **A move timeout no longer blocks the motor**: the DAQ_Move never sends move_done after its timeout, so the
+  broker kept the motor busy and refused every later order (PID, jog, manual move) until Laser Control was
+  restarted. The motor is released at the timeout (the automation still goes HELD); a late move_done is ours.
 - **The first shake of a session came ~10 s late** (Windows resolving `rp-xxxxxx.local`): the Red Pitaya connection
   is opened in the background at start (`[shaker] connect_at_start`, on by default).
 - **A failed shake was only in the log**: shaker errors (e.g. `redpitaya_scpi.py not found`) are shown in the jog

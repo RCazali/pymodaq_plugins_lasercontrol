@@ -11,7 +11,7 @@ class AutoState(str, Enum):
     ARMED = 'ARMED'      # start requested, waiting for its first valid sample (reference capture)
     ACTIVE = 'ACTIVE'    # running, allowed to move its motors
     PAUSED = 'PAUSED'    # preempted by another automation (O3-A) or waiting for a user confirmation
-    HELD = 'HELD'        # frozen by a safety rule: manual resume only (O10-A)
+    HELD = 'HELD'        # frozen by a safety rule: manual resume (O10-A), automatic for stale data
     ERROR = 'ERROR'      # exception inside the engine: frozen until stopped (S8)
 
     def __str__(self):

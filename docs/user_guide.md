@@ -141,7 +141,7 @@ from the PyMoDAQ module itself, outside the extension, is detected and stops the
 
 | What I see | Likely cause | What to do |
 |---|---|---|
-| **Safety hold**, PID *Held (safety)*, reason "stale data" | computer B silent, LECO down, acquisition stopped | check computer B and the detector light (▶ Acquisition if needed). When it is green: **Resume**. |
+| **Safety hold**, PID *Held (safety)*, reason "stale data" | computer B silent, LECO down, acquisition stopped | check computer B and the detector light (▶ Acquisition if needed). The PID resumes by itself as soon as the data are fresh again (integral reset); manual **Resume** only if `auto_resume_stale` is off in the preset safety settings. |
 | reason "… frame counter frozen" | computer B still sends, but its counter does not advance anymore | restart the acquisition or the extension of computer B, then **Resume**. |
 | reason "intensity below threshold" or "unknown intensity" | laser off, mode-lock lost, pump reduced, power measurement missing | restore the laser or the measurement. **Resume** is only possible above the threshold plus the hysteresis. |
 | reason "envelope reached on …" | the PID pushes a motor to the edge of its excursion: drift too large, wrong sign or wrong gain | do not resume blindly. Re-center by hand if needed, check the sign (see `pid_tuning.md`), then **New envelope reference** or restart. |

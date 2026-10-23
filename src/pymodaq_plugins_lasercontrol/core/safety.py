@@ -11,7 +11,8 @@ hardware:
   (see :class:`IntensityGuard` for S2, with a hysteresis).
 
 A violation never retries by itself: the automation goes HELD and the operator resumes it
-manually after checking (O10-A).
+manually after checking (O10-A). Exception: a hold on stale/invalid data (S1, e.g. a frame dropped by
+computer B) resumes by itself once the data are fresh again, unless ``auto_resume_stale`` is off.
 """
 from __future__ import annotations
 
@@ -98,6 +99,7 @@ class SafetyConfig:
     max_data_age_s: float = 1.0          # S1 / O9: older data are stale
     move_timeout_s: float = 20.0         # T3.1: a move not done after this time -> alarm + hold
     manual_abs_limits: bool = True       # apply abs_min/abs_max of the roles to manual moves too
+    auto_resume_stale: bool = True       # a hold on stale/invalid data resumes by itself when they are fresh again
     intensity: IntensityGuardConfig = field(default_factory=IntensityGuardConfig)
     actuators: Dict[str, ActuatorLimits] = field(default_factory=dict)
 
@@ -106,7 +108,7 @@ class SafetyConfig:
 
     def to_dict(self) -> dict:
         return {'max_data_age_s': self.max_data_age_s, 'move_timeout_s': self.move_timeout_s,
-                'manual_abs_limits': self.manual_abs_limits,
+                'manual_abs_limits': self.manual_abs_limits, 'auto_resume_stale': self.auto_resume_stale,
                 'intensity': self.intensity.to_dict(),
                 'actuators': {k: v.to_dict() for k, v in self.actuators.items()}}
 
@@ -116,6 +118,7 @@ class SafetyConfig:
         return cls(max_data_age_s=_f(d.get('max_data_age_s')) or 1.0,
                    move_timeout_s=_f(d.get('move_timeout_s')) or 20.0,
                    manual_abs_limits=bool(d.get('manual_abs_limits', True)),
+                   auto_resume_stale=bool(d.get('auto_resume_stale', True)),
                    intensity=IntensityGuardConfig.from_dict(d.get('intensity', {})),
                    actuators={str(k): ActuatorLimits.from_dict(v)
                               for k, v in (d.get('actuators', {}) or {}).items()})
