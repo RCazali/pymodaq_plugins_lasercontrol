@@ -7,7 +7,10 @@ continuous mode, history, saved positions); Laser Control brings everything that
   automation **stops that automation first** (D5/S7), the abs limits of the roles apply, nothing moves while the
   EMERGENCY STOP is latched;
 * the actuators are the **roles** (machine independent, like the rest of the preset) and the PID setpoints
-  ``SP:<pid>`` (hidden until shown from the settings: moving a setpoint steers the beam with the PID running);
+  ``SP:<pid>`` (hidden until shown from the settings: moving a setpoint steers the beam with the PID running, and only
+  changes the setpoint while it is stopped). A PID line is green while its PID runs; its detail line shows the
+  measured value and the error. Its group key pressed twice starts / stops the PID (as a click on its card), Enter
+  "stabilizes here" (setpoints = the current values, then start; also in the right-click menus);
 * the configuration is saved in the Laser Control preset (``preset['jog']``); a setup made in the Keyboard Jog of
   the Dashboard can be imported (its modules matched to the roles), and this configuration exported as one;
 * the automation buttons ("Button in Alignment") and E-STOP / Re-arm are on top of the window;
@@ -174,6 +177,8 @@ def rename_actuators(setup: JogSetup, mapping: Dict[str, str]) -> JogSetup:
         changes.update(inverted=[m(a) for a in setup.inverted],
                        slow_speeds={m(k): v for k, v in setup.slow_speeds.items()},
                        fast_speeds={m(k): v for k, v in setup.fast_speeds.items()})
+    if hasattr(setup, 'decimals'):            # Keyboard Jog setups version 5 (digits per actuator)
+        changes['decimals'] = {m(k): v for k, v in setup.decimals.items()}
     return JogSetup(**{**setup.__dict__, **changes})
 
 
@@ -218,9 +223,12 @@ class LaserJog(KeyboardJog):
             self.settings.child('lc_setup', name).sigActivated.connect(lambda *_, s=slot: s())
         self.panel.settings_toggled.connect(lambda shown: shown and self._refresh_setup_group())
         self._refresh_setup_group()
-        self.panel.close_button.setToolTip('Hide the jog window (Laser Control toolbar: show it again)')
+        self.panel.set_tip(self.panel.close_button, 'Hide the jog window (Laser Control toolbar: show it again)',
+                           'Hide')
+        self.keyboard.enter_enabled = True             # Enter on a PID line: stabilize here
         from .quick_panel import QuickPanel
         self.quick = QuickPanel(app, compact=True)
+        self.quick.tip = self.panel.tip                # one-line tooltips, verbose / concise as the panel
         self.panel.set_top_widget(self.quick)
         self.quick.height_changed.connect(lambda: QtCore.QTimer.singleShot(0, self._fit_window))
         self.manual.add_listener(self._on_manual_position)
@@ -399,6 +407,112 @@ class LaserJog(KeyboardJog):
                     layout.activate()
         super()._fit_window()
 
+    # ---------------------------------------------------------------- PIDs on the lines of their setpoints
+    def help_text(self) -> str:
+        return (super().help_text() + '\n\nLaser Control:\n'
+                'PID setpoint line (SP:…, shown from Settings > Actuators): W A S D change the setpoint, PID running '
+                'or not.\n'
+                'Its key pressed twice: start / stop the PID (as a click on its card).\n'
+                'Enter on a PID line: stabilize here (setpoints = current values, then start).\n'
+                'Space: shake. Cards above: click start / stop, right click: more.')
+
+    def group_pids(self, index: int) -> List[str]:
+        """Ids of the PIDs whose setpoints are on the group ``index``"""
+        if not 0 <= index < len(self.groups):
+            return []
+        pids = (self.app.pid_of_setpoint(name) for name in self.groups[index].actuators)
+        return list(dict.fromkeys(p for p in pids if p))
+
+    def _pid_label(self, pid_id: str) -> str:
+        w = self.app.tabs['pid'].widgets.get(pid_id)
+        return w.label() if w is not None else f'PID {pid_id}'
+
+    def toggle_pids(self, index: int):
+        """Start / stop the PIDs of the group, as a click on their cards"""
+        for pid_id in self.group_pids(index):
+            was_on = self.app.pid_engaged(pid_id)
+            ok, msg = self.app.quick_click(f'PID:{pid_id}')
+            label = self._pid_label(pid_id)
+            if ok:
+                self.show_message(f'{label} {"stopped" if was_on else "started"}')
+            else:
+                self.show_message(f'{label}: {msg}', warning=True, duration_ms=8000)
+        self.refresh_pids()
+
+    def stabilize(self, index: int) -> bool:
+        """Stabilize here: the setpoints of the PIDs of the group take the current values, the PIDs start"""
+        pids = self.group_pids(index)
+        if not pids:
+            self.show_message('Enter: select a PID setpoint line to stabilize here')
+            return False
+        done = True
+        for pid_id in pids:
+            ok, msg = self.app.stabilize_pid(pid_id)
+            label = self._pid_label(pid_id)
+            if ok:
+                self.show_message(f'{label}: stabilizing here')
+            else:
+                done = False
+                self.show_message(f'{label}: not stabilized, {msg}', warning=True, duration_ms=8000)
+        self.refresh_pids()
+        return done
+
+    def on_group_double_press(self, index: int):
+        if self.group_pids(index):
+            self.toggle_pids(index)
+
+    def on_enter(self, index: int):
+        self.stabilize(index)
+
+    def group_menu(self, index: int, actuator: str = '') -> Optional[QtWidgets.QMenu]:
+        menu = super().group_menu(index, actuator)
+        pids = self.group_pids(index)
+        if menu is None or not pids:
+            return menu
+        first = menu.actions()[0] if menu.actions() else None
+        on = any(self.app.pid_engaged(p) for p in pids)
+        label = ' + '.join(self._pid_label(p) for p in pids)
+        for text, slot in ((f'Stabilize here ({label})\tEnter', lambda: self.stabilize(index)),
+                           (f"{'Stop' if on else 'Start'} {label}\tkey twice", lambda: self.toggle_pids(index))):
+            action = QtWidgets.QAction(text, menu) if hasattr(QtWidgets, 'QAction') else QtGui.QAction(text, menu)
+            action.triggered.connect(lambda *_, s=slot: s())
+            menu.insertAction(first, action)
+        menu.insertSeparator(first)
+        return menu
+
+    def _actuator_detail(self, group, name: str):
+        """A PID setpoint: its measured value and error after its step"""
+        item = super()._actuator_detail(group, name)
+        pid_id = self.app.pid_of_setpoint(name)
+        if pid_id is None:
+            return item
+        w = self.app.tabs['pid'].widgets.get(pid_id)
+        key = name[len('SP:'):].partition('/')[2]
+        k = int(key) - 1 if key.isdigit() else 0
+        if w is None or not 0 <= k < len(w.loops()):
+            return item
+        pv = self.app.core.signals.value(self.app.core.roles.channel_for(w.loops()[k]['signal']))
+        setpoint = self.values.get(name)
+        if pv is not None and math.isfinite(pv):
+            d = self.decimals(name)
+            extra = f'PV {pv:.{d}f}'
+            if setpoint is not None:
+                extra += f' err {setpoint - pv:+.{d}f}'
+            item.text = f'{item.text} {extra}' + (' PID on' if self.app.pid_engaged(pid_id) else '')
+        return item
+
+    def refresh_pids(self):
+        """Lines of the setpoints green while their PID runs; detail line (PV, error) of a selected PID line"""
+        if self.panel is None or self._disposed:
+            return
+        for name in self.ports:
+            pid_id = self.app.pid_of_setpoint(name)
+            if pid_id is not None:
+                self.panel.set_active(name, self.app.pid_engaged(pid_id))
+        group = self.selected_group_object()
+        if group is not None and any(self.app.pid_of_setpoint(a) for a in group.actuators):
+            self._update_detail()
+
     # ---------------------------------------------------------------- shaker (space bar, as the old Alignment tab)
     def shake(self) -> bool:
         """Space: fire the piezo shaker, only while the window is armed (green border), like the movement keys"""
@@ -484,6 +598,7 @@ class LaserJog(KeyboardJog):
     def refresh(self):
         if not self._disposed and self.window is not None and self.window.isVisible():
             self.quick.refresh()
+            self.refresh_pids()
             if self.panel.settings_visible():
                 self._refresh_setup_group(lists=False)      # the preset may be saved from the Presets tab
 

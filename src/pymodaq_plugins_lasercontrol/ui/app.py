@@ -477,6 +477,44 @@ class LaserControlApp(QtCore.QObject):
     def start_pid(self, cfg: dict) -> Tuple[bool, str]:
         return self.core.start(self.ensure_pid(cfg).id)
 
+    def pid_of_setpoint(self, name: str) -> Optional[str]:
+        """Id of the PID of a setpoint virtual actuator (``SP:<id>``, ``SP:<id>/2``…), None for anything else"""
+        if not str(name or '').startswith(VIRTUAL_PREFIX):
+            return None
+        pid_id = str(name)[len(VIRTUAL_PREFIX):].partition('/')[0]
+        tab = self.tabs.get('pid')
+        return pid_id if tab is not None and pid_id in tab.widgets else None
+
+    def pid_engaged(self, pid_id: str) -> bool:
+        a = self.core.get(f'PID:{pid_id}')
+        return a is not None and a.state in ENGAGED_STATES
+
+    def stabilize_pid(self, pid_id: str) -> Tuple[bool, str]:
+        """"Stabilize here": the setpoint of every signal of the PID takes the current value of that signal, then the
+        PID starts (resumes if held). A running PID just takes the new setpoints (applied live)."""
+        tab = self.tabs.get('pid')
+        w = tab.widgets.get(pid_id) if tab is not None else None
+        if w is None:
+            return False, 'PID not found'
+        values = []
+        for loop in w.loops():
+            if not loop.get('signal'):
+                return False, 'a signal of the PID is not selected'
+            ch = self.core.roles.channel_for(loop['signal'])
+            ok, why = self.core.signals.freshness(ch)
+            value = self.core.signals.value(ch) if ok else None
+            if value is None or not math.isfinite(value):
+                return False, f"signal unavailable ({why or loop['signal']})"
+            values.append(float(value))
+        for k, value in enumerate(values):
+            w.set_setpoint(k, value)
+        auto_id = f'PID:{pid_id}'
+        a = self.core.get(auto_id)
+        state = a.state if a is not None else AutoState.OFF
+        if state == AutoState.ACTIVE or state == AutoState.ARMED:
+            return True, 'new setpoint'
+        return self.quick_click(auto_id, 'resume' if state in (AutoState.HELD, AutoState.PAUSED) else 'start')
+
     def calibration(self, pid_id: str) -> Optional[CalibrationAutomation]:
         a = self.core.get(f'CAL:{pid_id}')
         return a if isinstance(a, CalibrationAutomation) else None

@@ -341,6 +341,60 @@ def test_04b_jog_window_preempts_pid_and_steers_setpoint(ext):
     assert jog.window.isVisible()
 
 
+def test_04b2_jog_window_pid_line(ext):
+    """A PID setpoint shown in the jog window: the keys change the setpoint of a stopped PID without starting it, its
+    group key pressed twice starts / stops the PID, Enter stabilizes here; the line is green while the PID runs"""
+    e, win, model, data = ext
+    a = e.app
+    jog = a.jog
+    a.core.stop('PID:H', 'test')
+    run(0.3)
+    jog.set_actuator_setting('SP:H', 'pair', '7')
+    index = next(i for i, g in enumerate(jog.groups) if 'SP:H' in g)
+    assert jog.group_pids(index) == ['H'] and jog.group_pids(0) in ([], ['H'])
+    sp0 = a.manual.position('SP:H')
+    jog.controller.set_step('SP:H', 0.5)
+    jog_step(jog, 'SP:H', +1)
+    run(0.4)
+    assert a.manual.position('SP:H') == pytest.approx(sp0 + 0.5)
+    assert not a.pid_engaged('H')                                     # changing the setpoint does not start it
+    jog.select_number(7, now=10.0)
+    jog.select_number(7, now=10.2)                                    # key pressed twice: start
+    run(0.5)
+    assert a.pid_engaged('H')
+    assert a.core.get('PID:H').settings.setpoint == pytest.approx(sp0 + 0.5)
+    jog.refresh_pids()
+    assert jog.panel.is_active('SP:H')
+    assert 'PV' in jog.panel.detail_text() and 'PID on' in jog.panel.detail_text()
+    jog.select_number(7, now=20.0)
+    jog.select_number(7, now=20.2)                                    # again: stop
+    run(0.3)
+    assert not a.pid_engaged('H')
+    jog.refresh_pids()
+    assert not jog.panel.is_active('SP:H')
+    menu = jog.group_menu(index)
+    assert menu.actions()[0].text().startswith('Stabilize here (')
+    assert menu.actions()[1].text().startswith('Start ')
+    # Enter: stabilize here (setpoint = the current value, then start)
+    signal = a.tabs['pid'].widgets['H'].loops()[0]['signal']
+    pv = a.core.signals.value(a.core.roles.channel_for(signal))
+    jog.select_group(index)
+    jog.keyboard.enter_pressed.emit()
+    assert a.manual.position('SP:H') == pytest.approx(pv)
+    run(0.5)
+    assert a.pid_engaged('H')
+    assert 'stabilizing here' in jog.panel.message_label.text()
+    a.core.stop('PID:H', 'test')
+    run(0.3)
+    jog.select_group(0 if index else 1)
+    if not jog.group_pids(jog.selected):
+        assert not jog.stabilize(jog.selected)                        # not a PID line: nothing started
+        assert not a.pid_engaged('H')
+    a.manual.move_abs('SP:H', sp0)
+    jog.set_actuator_setting('SP:H', 'pair', 'hidden')
+    run(0.3)
+
+
 def test_04c_jog_setup_shared_with_keyboard_jog(ext):
     """A setup of the Dashboard's Keyboard Jog (module names) is imported in the jog window (roles) and saved with
     the preset; the jog configuration is exported back as a Keyboard Jog setup. Right-click menu: Number, Rename"""

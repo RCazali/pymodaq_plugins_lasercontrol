@@ -3,7 +3,8 @@ Alignment" in their tab, one card each, under the motor cards (band PID / OPT / 
 
 One click does it, without confirmation (the automation settings were chosen in their own tab):
 stopped -> start, frozen by a safety rule (HELD) -> resume, otherwise -> stop. Right click: the other
-actions and "Open settings". Refusals (invalid preset, missing safety limits, E-STOP...) are
+actions ("Stabilize here" for a PID) and "Open settings". In the jog window (compact) the tooltips are one line,
+verbose or concise as the ones of the jog window (``tip``). Refusals (invalid preset, missing safety limits, E-STOP...) are
 written under the buttons and in the journal, never in a dialog box.
 
 Every widget here refuses the keyboard focus so that the Alignment keyboard jog stays active.
@@ -12,7 +13,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
 
 from qtpy import QtCore, QtGui, QtWidgets
 
@@ -94,7 +95,7 @@ class QuickCard(QtWidgets.QFrame):
     def _elide(label: QtWidgets.QLabel, text: str, width: int):
         label.setText(label.fontMetrics().elidedText(text, QtCore.Qt.ElideRight, width))
 
-    def set_view(self, state: AutoState, line: str, hint: str, tip: str):
+    def set_view(self, state: AutoState, line: str, hint: str, tip: str, compact_tip: str = ''):
         color = STATE_COLORS.get(state, NEUTRAL)
         engaged = state in ENGAGED_STATES
         key = (color, engaged)
@@ -112,7 +113,7 @@ class QuickCard(QtWidgets.QFrame):
         self._elide(self.name, self.item['label'], text_w)
         self._elide(self.line, line, text_w)
         self._elide(self.hint, hint, text_w)
-        self.setToolTip(f'{tip}\n{hint}' if self.compact and hint else tip)
+        self.setToolTip(compact_tip if self.compact else tip)
 
     def mouseReleaseEvent(self, e):
         if self.rect().contains(e.pos()):
@@ -135,6 +136,8 @@ class QuickPanel(QtWidgets.QFrame):
         self.cards: Dict[str, QuickCard] = {}
         self._signature: Optional[Tuple] = None
         self._last_click: Dict[str, float] = {}
+        #: compact: (verbose, concise) -> one-line tooltip (the jog window gives the one of its panel)
+        self.tip: Callable[[str, str], str] = lambda verbose, concise: verbose
         self.setObjectName('quickPanel')
         self.setFocusPolicy(QtCore.Qt.NoFocus)
         if not compact:
@@ -152,9 +155,8 @@ class QuickPanel(QtWidgets.QFrame):
         head.addWidget(title)
         hint = QtWidgets.QLabel('click: start / stop (held: resume) · right click: more')
         hint.setStyleSheet('color: gray; font-style: italic;')
-        if compact:
-            title.setToolTip(hint.text())
-        else:
+        self._title = title
+        if not compact:
             head.addWidget(hint)
         head.addStretch()
         self.btn_estop = self.btn_rearm = None
@@ -303,10 +305,18 @@ class QuickPanel(QtWidgets.QFrame):
             if state in (AutoState.HELD, AutoState.PAUSED):
                 menu.addAction('⏯ Resume', lambda: self._on_click(auto_id, 'resume'))
             menu.addAction('⏹ Stop', lambda: self._on_click(auto_id, 'stop'))
+        if auto_id.startswith('PID:'):
+            menu.addAction('⌖ Stabilize here', lambda: self._on_stabilize(auto_id))
         menu.addSeparator()
         menu.addAction('⚙ Open settings', lambda: self.app.select_automation_tab(auto_id))
         fn = getattr(menu, 'exec', None) or menu.exec_
         fn(pos)
+
+    def _on_stabilize(self, auto_id: str):
+        """Setpoints of the PID = the current values of its signals, then start (see LaserControlApp.stabilize_pid)"""
+        ok, msg = self.app.stabilize_pid(auto_id[len('PID:'):])
+        self._say('' if ok else f"{self._item(auto_id)['label']}: {msg}")
+        self.refresh()
 
     def _on_rearm(self):
         from .widgets import ask_yes_no
@@ -345,6 +355,8 @@ class QuickPanel(QtWidgets.QFrame):
             self._rebuild(items)
         core = self.app.core
         estop = core.estop
+        if self.compact:
+            self._title.setToolTip(self.tip('Click a card: start / stop · right click: more', 'Click: start / stop'))
         if self.btn_rearm is not None and self.btn_rearm.isVisible() != estop:
             self.btn_rearm.setVisible(estop)
         for auto_id, card in self.cards.items():
@@ -360,7 +372,7 @@ class QuickPanel(QtWidgets.QFrame):
                     pass
             if reason and state != AutoState.OFF:
                 tip += f'\n{reason}'
-            card.set_view(state, line, hint, tip)
+            card.set_view(state, line, hint, tip, self.tip(f'{hint} · right click: more', hint))
 
     def _describe(self, item: dict, a, state: AutoState, reason: str, estop: bool) -> Tuple[str, str]:
         full_reason = reason

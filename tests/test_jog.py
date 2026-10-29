@@ -30,7 +30,8 @@ def test_rename_keeps_speeds_and_inverted_keys():
     from pymodaq_plugins_keyboardjog.core.model import JogSetup
     from pymodaq_plugins_lasercontrol.ui.jog import rename_actuators
     setup = JogSetup(continuous=['Pico OC_H'], slow_speeds={'Pico OC_H': 100.0}, fast_speeds={'Pico OC_H': 1000.0},
-                     inverted=['Pico OC_H'])
+                     inverted=['Pico OC_H'], decimals={'Pico OC_H': 5})
     out = rename_actuators(setup, {'Pico OC_H': 'OC_H'})
+    assert out.decimals == {'OC_H': 5}
     assert out.slow_speeds == {'OC_H': 100.0} and out.fast_speeds == {'OC_H': 1000.0}
     assert out.inverted == ['OC_H'] and out.continuous == ['OC_H']
