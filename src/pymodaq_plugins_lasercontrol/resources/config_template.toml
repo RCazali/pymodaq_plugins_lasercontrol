@@ -34,6 +34,17 @@ autostart = false              # start the recording session when the extension 
 max_file_mb = 500              # rotation of the HDF5 session files
 max_file_hours = 12
 
+[runlog]
+# Station of the Run Logger of computer B (protocol 1, runlog_station.py): the state snapshot (all motor
+# positions, signals, raw channels, automations) is copied every period_s into a cache read over LECO.
+# Cached values only: no hardware access, nothing is moved.
+enabled = false
+station = "A"                  # LECO name RunLog_<station>
+host = "localhost"             # coordinator (the one of computer A runs on this machine)
+port = 12300
+period_s = 1.0
+record_raw = true              # also every raw 0D channel (raw/<channel>)
+
 [shaker]
 enabled = true
 ip = "rp-f01dda.local"         # Red Pitaya running the piezo shaker burst (SCPI)

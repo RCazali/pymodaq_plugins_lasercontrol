@@ -30,6 +30,7 @@ from ..hardware.shaker import PiezoShaker
 from ..presets import (LegacyImport, PresetStore, SessionStore, content_hash, default_preset, normalize,
                        validate_preset)
 from ..recording import EventTriggerWriter, Recorder
+from ..recording.runlog import RunLogFeed
 from ..utils import config_get
 from .manual import VIRTUAL_PREFIX, ManualControl, VirtualActuators
 from .widgets import ask_yes_no, info, warn
@@ -205,6 +206,7 @@ class LaserControlApp(QtCore.QObject):
         self.recorder = Recorder(self.core, self.paths.recordings, self.preset['recording'], self.metadata,
                                  max_mb=float(config_get(config, 'recording', 'max_file_mb', default=500)),
                                  max_hours=float(config_get(config, 'recording', 'max_file_hours', default=12)))
+        self.runlog = self._make_runlog(config)
         self.triggers = EventTriggerWriter(self.core.events, self.paths.trigger,
                                            self.preset['recording']['trigger_events'])
         self.shaker = PiezoShaker(str(config_get(config, 'shaker', 'ip', default='rp-f01dda.local')),
@@ -371,6 +373,27 @@ class LaserControlApp(QtCore.QObject):
         self.tick_timer.start()
         self.ui_timer.start()
         self.session_timer.start()
+        if self.runlog is not None and not self.runlog.started:
+            self.runlog.start()
+
+    def _make_runlog(self, config) -> Optional[RunLogFeed]:
+        """Station RunLog_<station> of the Run Logger of computer B ([runlog] of the config), None if disabled."""
+        if not bool(config_get(config, 'runlog', 'enabled', default=False)):
+            return None
+        try:
+            from ..runlog_station import RunLogStation
+            station = RunLogStation(str(config_get(config, 'runlog', 'station', default='A') or 'A'),
+                                    host=str(config_get(config, 'runlog', 'host', default='localhost')),
+                                    port=int(config_get(config, 'runlog', 'port', default=12300)))
+            feed = RunLogFeed(self.core, station,
+                              period_s=float(config_get(config, 'runlog', 'period_s', default=1.0)),
+                              record_raw=bool(config_get(config, 'runlog', 'record_raw', default=True)))
+        except Exception as e:
+            logger.warning(f'Run Logger station disabled: {e}')
+            return None
+        self.core.events.publish(EventKind.INFO, 'UI', f"Run Logger station {station.name} "
+                                                        f"({station.host}:{station.port}, {feed.period_s:g} s)")
+        return feed
 
     def estop_shortcut_text(self) -> str:
         return f"{config_get(self.config, 'ui', 'estop_shortcut', default='F12') or 'F12'} / Pause"
@@ -394,6 +417,8 @@ class LaserControlApp(QtCore.QObject):
             self.recorder.tick()
         except Exception as e:  # pragma: no cover - the scheduler itself must never die
             logger.exception(f'core tick failed: {e}')
+        if self.runlog is not None:
+            self.runlog.tick()          # never raises
 
     def refresh_ui(self):
         try:
@@ -929,6 +954,8 @@ class LaserControlApp(QtCore.QObject):
         except Exception as e:  # pragma: no cover
             logger.warning(f'recorder stop: {e}')
         self.triggers.close()
+        if self.runlog is not None:
+            self.runlog.stop()
         if self.event_log is not None:
             self.event_log.close_bus()
         self.manual.detach()
