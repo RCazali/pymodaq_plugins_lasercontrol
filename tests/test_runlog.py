@@ -1,6 +1,7 @@
 """Run Logger station of computer A (protocol 1): feed from the core snapshot, robustness, LECO round trip."""
 import logging
 import math
+import os
 import socket
 import threading
 import time
@@ -92,6 +93,9 @@ def _free_port():
         return s.getsockname()[1]
 
 
+@pytest.mark.skipif(os.environ.get('LC_LECO_NETWORK_TESTS') != '1',
+                    reason='starts a coordinator listening on all interfaces (firewall popup): '
+                           'set LC_LECO_NETWORK_TESTS=1 to run it')
 def test_leco_round_trip():
     pytest.importorskip('pyleco')
     from pyleco.coordinators.coordinator import Coordinator
