@@ -141,10 +141,14 @@ class LaserControl(CustomExt):
         if self.app is not None:
             self.app.core.stop_all_automations('stop requested by PyMoDAQ')
 
-    def do_things_after_experiment_set(self, experiment_name: str):
+    def do_things_after_experiment_set(self, experiment_name: str, show_dashboard: bool = None):
+        # PyMoDAQ >= 5.3.15 passes show_dashboard (apply_current_experiment); older versions only the name
         parent = getattr(super(), 'do_things_after_experiment_set', None)
         if parent is not None:
-            parent(experiment_name)
+            try:
+                parent(experiment_name, show_dashboard)
+            except TypeError:
+                parent(experiment_name)
         if getattr(self, 'app', None) is not None:
             self.app.refresh_hardware()
 

@@ -98,3 +98,5 @@ class FakeDashboard:
         self.state_manager = None
         self.splash_sc = None
         self.extension_windows = []
+        # PyMoDAQ >= 5.3.15: CustomExt.setup_ui reads dashboard.mainwindow.isVisible()
+        self.mainwindow = type('FakeMainWindow', (), {'isVisible': staticmethod(lambda: False)})()
